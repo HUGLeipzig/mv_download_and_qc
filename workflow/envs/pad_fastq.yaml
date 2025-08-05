@@ -1,0 +1,9 @@
+name: pad_fastq
+channels:
+  - bioconda
+  - conda-forge
+dependencies:
+  - tabix
+  - pip
+  - pip:
+    - HTSeq==2.0.9

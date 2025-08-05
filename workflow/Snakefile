@@ -1,0 +1,287 @@
+snake_dir = workflow.basedir
+
+# start with a list of material ids
+material_ids = [config['material_id_index']]
+
+if config["material_id_mother"]:
+	material_ids.append(config["material_id_mother"])
+if config["material_id_father"]:
+	material_ids.append(config["material_id_father"])
+
+work_dir_base = config['work_dir'] + config['family_id']
+work_dir = work_dir_base + "/files"
+
+output_dir_base = config['output_dir']
+output_dir = config['output_dir'] + config['family_id']
+
+temp_folder = f"{work_dir}/temp"
+
+samples = {}
+for material_id in material_ids:
+	samples[material_id] = {
+		"input"	: {
+			"fastq_R1" 			: f"{temp_folder}/{material_id}_R1_unpadded.fastq.gz",
+			"fastq_R2" 			: f"{temp_folder}/{material_id}_R2_unpadded.fastq.gz",
+			"fastq_R1" 			: f"{work_dir}/{material_id}_R1.fastq.gz",
+			"fastq_R2" 			: f"{work_dir}/{material_id}_R2.fastq.gz",
+			"cram"				: f"{temp_folder}/{material_id}.cram",
+			"crai"				: f"{temp_folder}/{material_id}.cram.crai",
+			"vcf"				: f"{work_dir}/{material_id}.dragen.hard-filtered.gvcf.gz"
+		},
+		"result" : {
+			"fastq_R1_sha256" 		: f"{temp_folder}/{material_id}_R1.fastq.gz_sha256.txt",
+			"fastq_R2_sha256" 		: f"{temp_folder}/{material_id}_R2.fastq.gz_sha256.txt",
+			"vcf_sha256"			: f"{temp_folder}/{material_id}.dragen.hard-filtered.gvcf.gz_sha256.txt",
+			"fastp_json"			: f"{temp_folder}/{material_id}_fastp.json",
+			"fastp_html"			: f"{temp_folder}/{material_id}_fastp.html",
+			"mosdepth_summary" 		: f"{temp_folder}/{material_id}.mosdepth.summary.txt",
+			"mosdepth_global_dist"	: f"{temp_folder}/{material_id}.mosdepth.global.dist.txt",
+			"mosdepth_regio_dist"	: f"{temp_folder}/{material_id}.mosdepth.region.dist.txt",
+			"mosdepth_regions" 		: f"{temp_folder}/{material_id}.regions.bed.gz",
+			"mosdepth_regions_csi"	: f"{temp_folder}/{material_id}.regions.bed.gz.csi",
+			"compare_thresholds"	: f"{temp_folder}/{material_id}_compare_thresholds.csv"
+		}
+	}
+
+qc_files_input = [v["result"]["compare_thresholds"] for x,v in samples.items()]
+
+#sha256 sums required for all vcfs und fastqs
+sha256_files_out = []
+for k,v in samples.items():
+	
+	sha256_files_out.append(v["result"]["fastq_R1_sha256"])
+	sha256_files_out.append(v["result"]["fastq_R2_sha256"])
+	sha256_files_out.append(v["result"]["vcf_sha256"])
+
+result_files = []
+for k,v in samples.items():
+	 result_files += list(v["input"].values())
+for k,v in samples.items():
+	 result_files += list(v["result"].values())
+
+# result files per family
+result_files.append(f"{work_dir}/qc.json")
+result_files.append(f"{work_dir}/sha256_sums.txt")
+
+result_files_in_final_location = [x.replace(work_dir_base, output_dir) for x in result_files]
+
+rule all:
+	input:
+		directory(output_dir)
+
+rule move_all:
+	input: 
+		result_files
+	output:
+		directory(output_dir)
+	params:
+		work_dir_base=work_dir_base,
+		output_dir=output_dir
+	shell:
+		"""
+			mv {params.work_dir_base} {params.output_dir} 
+		"""
+
+rule download_fastqs:
+	output:
+		fastq_out = "{outfolder}/{material_id}_{read_number,R[1,2]}_unpadded.fastq.gz",
+
+	threads:1
+	resources:
+		download=1
+	conda: 'envs/aws.yaml'
+
+	shell:
+		"""
+			python3 {snake_dir}/utils/s3_bucket_downloader.py -t upload -i {wildcards.material_id}*{wildcards.read_number}* -f .fastq.gz -o {output.fastq_out}
+		"""
+
+rule download_crams_and_crais:
+	params: 
+		material_id = list(samples.keys())
+
+	output:
+		cram = "{outfolder}/temp/{material_id}.cram",
+		crai = "{outfolder}/temp/{material_id}.cram.crai"
+
+	threads:1
+	resources:
+		download=1
+	conda: 'envs/aws.yaml'
+
+	shell:
+		"""
+			python3 {snake_dir}/utils/s3_bucket_downloader.py -t results -i {wildcards.material_id} -f .cram -o {output.cram}
+			python3 {snake_dir}/utils/s3_bucket_downloader.py -t results -i {wildcards.material_id} -f .crai -o {output.crai}
+		"""
+
+rule download_vcf:
+	output:
+		vcf = "{outfolder}/{material_id}.dragen.hard-filtered.gvcf.gz"
+
+	threads:1
+	resources:
+		download=1
+	conda: 'envs/aws.yaml'
+
+	shell:
+		"""
+			python3 {snake_dir}/utils/s3_bucket_downloader.py -t results -i {wildcards.material_id} -f .dragen.hard-filtered.gvcf.gz -o {output.vcf}
+		"""
+
+rule pad_fastq:
+	input:
+		fq = "{output_dir}/temp/{material_id}_R{read_number}_unpadded.fastq.gz",
+	output:
+		fq = "{output_dir}/{material_id}_R{read_number,[1,2]}.fastq.gz"
+	threads: 1
+	conda: 'envs/pad_fastq.yaml'
+	params:
+		pad_fastq_target = config["pad_fastq_target"]
+	shell:
+		"""
+			python3 {snake_dir}/utils/pad_fastq.py \
+				--fq {input.fq} \
+				--target_read_len {params.pad_fastq_target} \
+				--base_to_pad_with N \
+				--quality_to_pad_with ! \
+			| bgzip > {output.fq}
+		"""
+
+rule fastp:
+	input:
+		fq1 = "{output_dir}/{material_id}_R1.fastq.gz",
+		fq2 = "{output_dir}/{material_id}_R2.fastq.gz"
+
+	output:
+		fastp_json = "{output_dir}/temp/{material_id}_fastp.json",
+		fastp_html = "{output_dir}/temp/{material_id}_fastp.html"
+
+	threads: 4
+	conda: 'envs/fastp.yaml'
+
+	shell:
+		"""
+			fastp \
+				--in1 {input.fq1} \
+				--in2 {input.fq2} \
+				--json {output.fastp_json} \
+				--html {output.fastp_html} \
+				--thread 4 \
+				--disable_adapter_trimming
+		"""
+
+
+rule mosdepth:
+	input:
+		cram = "{output_dir}/temp/{material_id}.cram",
+		crai = "{output_dir}/temp/{material_id}.cram.crai"
+
+	output:
+		"{output_dir}/temp/{material_id}.mosdepth.global.dist.txt",
+		"{output_dir}/temp/{material_id}.mosdepth.region.dist.txt",
+		"{output_dir}/temp/{material_id}.mosdepth.summary.txt",
+		"{output_dir}/temp/{material_id}.regions.bed.gz",
+		"{output_dir}/temp/{material_id}.regions.bed.gz.csi"
+		
+
+	threads: 4
+	conda: 'envs/mosdepth.yaml'
+
+	params:
+		target_bed_file=config['target_bed_file'],
+		fasta_file=config['fasta_file']
+
+	shell:
+		"""	
+			export REF_PATH=/mnt/hug-forschung/ngs_databases/Database/references/hg38/dragen4.0/ref/%2s/%2s/%s
+			export REF_CACHE=/mnt/hug-forschung/ngs_databases/Database/references/hg38/dragen4.0/ref/%2s/%2s/%s
+			
+			mosdepth \
+				--threads 4 \
+				-n \
+				--by {params.target_bed_file} \
+				--fasta {params.fasta_file} \
+				{wildcards.output_dir}/temp/{wildcards.material_id} \
+				{input.cram} \
+		"""
+
+
+rule compare_thresholds:
+	input:
+		fastp_json 						= "{output_dir}/temp/{material_id}_fastp.json",
+		mosdepth_global_summary 		= "{output_dir}/temp/{material_id}.mosdepth.summary.txt",
+		mosdepth_target_regions_bed 	= "{output_dir}/temp/{material_id}.regions.bed.gz",
+
+	output:
+		ct_out = "{output_dir}/temp/{material_id}_compare_thresholds.csv"
+		
+	threads: 1
+	conda: 'envs/compare_thresholds.yaml'
+
+	params:
+		thresholds=config['thresholds'],
+		labDataName=config['labDataName'],
+		libraryType=config['libraryType'],
+		sequenceSubtype=config['sequenceSubtype'],
+		genomicStudySubtype=config['genomicStudySubtype'],
+
+	shell:
+		"""
+			python3 {snake_dir}/utils/compare_threshold.py \
+				--sample_id '{wildcards.material_id}' \
+				--labDataName '{params.labDataName}' \
+				--libraryType '{params.libraryType}' \
+				--sequenceSubtype '{params.sequenceSubtype}' \
+				--genomicStudySubtype '{params.genomicStudySubtype}' \
+				--fastp_json {input.fastp_json} \
+				--mosdepth_global_summary {input.mosdepth_global_summary} \
+				--mosdepth_target_regions_bed {input.mosdepth_target_regions_bed} \
+				--thresholds {params.thresholds} \
+				--output {output.ct_out}
+		"""
+
+rule write_qc_as_json:
+	input:
+		ct_out = qc_files_input
+
+	output:
+		ct_out_json = "{output_dir}/qc.json"
+		
+	threads: 1
+	conda: 'envs/compare_thresholds.yaml'
+
+	shell:
+		"""
+			python3 {snake_dir}/utils/write_qc_as_json.py \
+				-i {input.ct_out} \
+				-o {output.ct_out_json}
+ 		"""
+
+rule calculate_sha256_sum:
+	input:
+		input_file = "{output_folder}/{input_file}"
+
+	output:
+		sha256_file = "{output_folder}/temp/{input_file}_sha256.txt"
+		
+	threads: 1
+	
+	shell:
+		"""
+			sha256sum {input.input_file} | awk '{{n=split($2,a,"/"); print $1"\t"a[n]}}' > {output.sha256_file}
+ 		"""
+
+rule summarize_sha256_sum:
+	input:
+		input_files = sha256_files_out
+
+	output:
+		sha256_sums = "{output_dir}/sha256_sums.txt"
+		
+	threads: 1
+	
+	shell:
+		"""
+			cat {input.input_files} > {output.sha256_sums}
+ 		"""

@@ -1,0 +1,5 @@
+name: aws
+channels:
+  - conda-forge
+dependencies:
+  - boto3==1.35.62

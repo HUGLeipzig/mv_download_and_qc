@@ -1,0 +1,4 @@
+name: compare_thresholds
+dependencies:
+  - pip:
+    - pandas==2.2.3

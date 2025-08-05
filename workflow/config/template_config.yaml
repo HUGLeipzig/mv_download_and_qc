@@ -1,0 +1,24 @@
+output_dir : "/path/to/output_folder/"
+work_dir: "/path/to/working_folder/"
+
+family_id: "test"
+
+material_id_index: "12345"
+material_id_mother:
+material_id_father: 
+
+pad_fastq_target: 151
+
+# parameter for compare_threshold.py
+labDataName: "Blood DNA normal"
+libraryType: "wgs"
+sequenceSubtype: "germline"
+genomicStudySubtype: "germline-only"
+
+# reference files
+target_bed_file: "/path/to/reference_files/hg38_440_omim_genes.bed"
+thresholds: "/path/to/reference_files/thresholds.json"
+fasta_file: "/path/to/references/hg38/dragen4.0/hg38.fa"
+#dragen ref
+REF_PATH: "/path/to/references/hg38/dragen4.0/ref/%2s/%2s/%s"
+REF_CACHE: "/path/to/references/hg38/dragen4.0/ref/%2s/%2s/%s"
